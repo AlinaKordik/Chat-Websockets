@@ -3,6 +3,7 @@ const WS_URL = 'ws://localhost:7071';
 
 let currentUser = null;
 let socket = null;
+let reconnectTimer = null;
 
 const authModal = document.getElementById('auth-modal');
 const authForm = document.getElementById('auth-form');
@@ -21,6 +22,15 @@ function formatDate(timestamp = Date.now()) {
   const time = date.toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' });
   const day = date.toLocaleDateString('ru-RU');
   return `${time} ${day}`;
+}
+
+// Системное уведомление в окне чата
+function renderSystemMessage(text) {
+  const msgEl = document.createElement('div');
+  msgEl.className = 'message message--system';
+  msgEl.textContent = text;
+  messagesList.append(msgEl);
+  messagesList.scrollTop = messagesList.scrollHeight;
 }
 
 // Отрисовка списка пользователей слева
@@ -64,10 +74,52 @@ function renderMessage(data) {
   messagesList.scrollTop = messagesList.scrollHeight;
 }
 
+// Функция переподключения при падении/перезапуске сервера
+function scheduleReconnect() {
+  if (reconnectTimer) return;
+
+  reconnectTimer = setTimeout(async () => {
+    reconnectTimer = null;
+    if (!currentUser) return;
+
+    try {
+      // Повторно регистрируем пользователя на случай, если сервер перезапускался
+      const response = await fetch(`${API_URL}/new-user`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name: currentUser.name }),
+      });
+      const result = await response.json();
+
+      if (result.status === 'ok') {
+        currentUser = result.user;
+        initWebSocket();
+      } else {
+        // Если никнейм уже занят или вернулась ошибка — просим войти заново
+        renderSystemMessage('Не удалось восстановить сессию. Обновите страницу и выберите другой никнейм.');
+      }
+    } catch (err) {
+      // Сервер всё ещё недоступен — пробуем снова
+      scheduleReconnect();
+    }
+  }, 3000);
+}
+
 // Инициализация WebSocket после успешной регистрации
 function initWebSocket() {
+  if (reconnectTimer) {
+    clearTimeout(reconnectTimer);
+    reconnectTimer = null;
+  }
+
   socket = new WebSocket(WS_URL);
 
+  // 1. Соединение открыто
+  socket.addEventListener('open', () => {
+    renderSystemMessage('Соединение с сервером установлено.');
+  });
+
+  // 2. Входящие сообщения
   socket.addEventListener('message', (event) => {
     const data = JSON.parse(event.data);
 
@@ -83,16 +135,32 @@ function initWebSocket() {
     }
   });
 
-  // При закрытии вкладки уведомляем сервер о выходе пользователя
-  window.addEventListener('beforeunload', () => {
-    if (socket && socket.readyState === WebSocket.OPEN && currentUser) {
-      socket.send(JSON.stringify({
-        type: 'exit',
-        user: currentUser,
-      }));
+  // 3. Соединение закрыто
+  socket.addEventListener('close', (event) => {
+    if (!event.wasClean) {
+      renderSystemMessage('Соединение с сервером разорвано. Попытка переподключения...');
+      scheduleReconnect();
+    } else {
+      renderSystemMessage('Соединение закрыто.');
     }
   });
+
+  // 4. Ошибка соединения
+  socket.addEventListener('error', (error) => {
+    console.error('WebSocket error:', error);
+    renderSystemMessage('Ошибка соединения с сервером.');
+  });
 }
+
+// При закрытии вкладки уведомляем сервер о выходе пользователя (вешаем один раз)
+window.addEventListener('beforeunload', () => {
+  if (socket && socket.readyState === WebSocket.OPEN && currentUser) {
+    socket.send(JSON.stringify({
+      type: 'exit',
+      user: currentUser,
+    }));
+  }
+});
 
 // Обработка формы выбора никнейма
 authForm.addEventListener('submit', async (e) => {
@@ -130,7 +198,13 @@ authForm.addEventListener('submit', async (e) => {
 messageForm.addEventListener('submit', (e) => {
   e.preventDefault();
   const text = messageInput.value.trim();
-  if (!text || !socket || socket.readyState !== WebSocket.OPEN) return;
+  if (!text) return;
+
+  // Уведомляем пользователя, если соединение неактивно
+  if (!socket || socket.readyState !== WebSocket.OPEN) {
+    renderSystemMessage('Сообщение не отправлено: отсутствует соединение с сервером.');
+    return;
+  }
 
   const payload = {
     type: 'send',
