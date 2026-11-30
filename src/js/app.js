@@ -75,7 +75,7 @@ function renderMessage(data) {
 }
 
 // Функция переподключения при падении/перезапуске сервера
-function scheduleReconnect() {
+function scheduleReconnect(onReconnect) {
   if (reconnectTimer) return;
 
   reconnectTimer = setTimeout(async () => {
@@ -93,14 +93,14 @@ function scheduleReconnect() {
 
       if (result.status === 'ok') {
         currentUser = result.user;
-        initWebSocket();
+        onReconnect();
       } else {
         // Если никнейм уже занят или вернулась ошибка — просим войти заново
         renderSystemMessage('Не удалось восстановить сессию. Обновите страницу и выберите другой никнейм.');
       }
     } catch (err) {
       // Сервер всё ещё недоступен — пробуем снова
-      scheduleReconnect();
+      scheduleReconnect(onReconnect);
     }
   }, 3000);
 }
@@ -139,15 +139,14 @@ function initWebSocket() {
   socket.addEventListener('close', (event) => {
     if (!event.wasClean) {
       renderSystemMessage('Соединение с сервером разорвано. Попытка переподключения...');
-      scheduleReconnect();
+      scheduleReconnect(initWebSocket);
     } else {
       renderSystemMessage('Соединение закрыто.');
     }
   });
 
   // 4. Ошибка соединения
-  socket.addEventListener('error', (error) => {
-    console.error('WebSocket error:', error);
+  socket.addEventListener('error', () => {
     renderSystemMessage('Ошибка соединения с сервером.');
   });
 }
